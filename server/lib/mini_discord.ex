@@ -2,11 +2,15 @@ defmodule MiniDiscord do
   use Application
 
   def start(_type, _args) do
+    if :ets.whereis(:pseudos) == :undefined do
+      :ets.new(:pseudos, [:named_table, :public, :set])
+    end
+
     children = [
       {Registry, keys: :unique, name: MiniDiscord.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: MiniDiscord.SalonSupervisor},
-      MiniDiscord.ChatServer,
-      {Task.Supervisor, name: MiniDiscord.TaskSupervisor}
+      {Task.Supervisor, name: MiniDiscord.TaskSupervisor},
+      {MiniDiscord.ChatServer, 4040}
     ]
 
     opts = [strategy: :one_for_one, name: MiniDiscord.Supervisor]
