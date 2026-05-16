@@ -1,30 +1,31 @@
 defmodule MiniDiscord.ClientHandler do
   require Logger
 
+  @cle :crypto.hash(:sha256, "mini_discord_secret")
+
   def start(socket) do
-    :gen_tcp.send(socket, "Bienvenue sur MiniDiscord!\r\n")
+    send_msg(socket, "Bienvenue sur MiniDiscord!\r\n")
+    send_msg(socket, "Entre ton pseudo :\r\n")
 
     pseudo = choisir_pseudo(socket)
 
     salon = "general"
     rejoindre_ou_creer_salon(salon, self())
 
-    :gen_tcp.send(socket, "Connecté au salon #{salon}\r\n")
-    :gen_tcp.send(socket, "Commandes : /list, /join <salon>, /join <salon> <mdp>, /quit\r\n")
+    send_msg(socket, "Connecté au salon #{salon}\r\n")
+    send_msg(socket, "Commandes : /list, /join <salon>, /join <salon> <mdp>, /quit\r\n")
 
     loop(socket, pseudo, salon)
   end
 
   defp choisir_pseudo(socket) do
-    :gen_tcp.send(socket, "Entre ton pseudo :\r\n")
-
-    case :gen_tcp.recv(socket, 0) do
+    case recv_msg(socket) do
       {:ok, pseudo} ->
         pseudo = String.trim(pseudo)
 
         cond do
           pseudo == "" ->
-            :gen_tcp.send(socket, "Pseudo vide interdit.\r\n")
+            send_msg(socket, "Pseudo vide interdit.\r\n")
             choisir_pseudo(socket)
 
           pseudo_disponible?(pseudo) ->
@@ -32,7 +33,8 @@ defmodule MiniDiscord.ClientHandler do
             pseudo
 
           true ->
-            :gen_tcp.send(socket, "Pseudo déjà pris.\r\n")
+            send_msg(socket, "Pseudo déjà pris.\r\n")
+            send_msg(socket, "Entre ton pseudo :\r\n")
             choisir_pseudo(socket)
         end
 
@@ -45,11 +47,11 @@ defmodule MiniDiscord.ClientHandler do
   defp loop(socket, pseudo, salon) do
     receive do
       {:message, msg} ->
-        :gen_tcp.send(socket, msg <> "\r\n")
+        send_msg(socket, msg <> "\r\n")
         loop(socket, pseudo, salon)
     after
       100 ->
-        case :gen_tcp.recv(socket, 0, 100) do
+        case recv_msg(socket, 100) do
           {:ok, msg} ->
             msg = String.trim(msg)
 
@@ -84,7 +86,7 @@ defmodule MiniDiscord.ClientHandler do
           MiniDiscord.Salon.lister()
           |> Enum.join(", ")
 
-        :gen_tcp.send(socket, "Salons actifs : #{salons}\r\n")
+        send_msg(socket, "Salons actifs : #{salons}\r\n")
         loop(socket, pseudo, salon)
 
       String.starts_with?(commande, "/join ") ->
@@ -97,30 +99,25 @@ defmodule MiniDiscord.ClientHandler do
         nouveau_salon = Enum.at(args, 0)
         password = Enum.at(args, 1)
 
-        if nouveau_salon == nil or nouveau_salon == "" do
-          :gen_tcp.send(socket, "Usage : /join nom_salon ou /join nom_salon motdepasse\r\n")
-          loop(socket, pseudo, salon)
-        else
-          case rejoindre_ou_creer_salon(nouveau_salon, self(), password) do
-            :ok ->
-              MiniDiscord.Salon.quitter(salon, self())
-              :gen_tcp.send(socket, "Tu as rejoint le salon #{nouveau_salon}\r\n")
-              loop(socket, pseudo, nouveau_salon)
+        case rejoindre_ou_creer_salon(nouveau_salon, self(), password) do
+          :ok ->
+            MiniDiscord.Salon.quitter(salon, self())
+            send_msg(socket, "Tu as rejoint le salon #{nouveau_salon}\r\n")
+            loop(socket, pseudo, nouveau_salon)
 
-            {:error, :bad_password} ->
-              :gen_tcp.send(socket, "Mot de passe incorrect.\r\n")
-              loop(socket, pseudo, salon)
-          end
+          {:error, :bad_password} ->
+            send_msg(socket, "Mot de passe incorrect.\r\n")
+            loop(socket, pseudo, salon)
         end
 
       commande == "/quit" ->
-        :gen_tcp.send(socket, "Déconnexion...\r\n")
+        send_msg(socket, "Déconnexion...\r\n")
         MiniDiscord.Salon.quitter(salon, self())
         liberer_pseudo(pseudo)
         :gen_tcp.close(socket)
 
       true ->
-        :gen_tcp.send(socket, "Commande inconnue.\r\n")
+        send_msg(socket, "Commande inconnue.\r\n")
         loop(socket, pseudo, salon)
     end
   end
@@ -149,5 +146,27 @@ defmodule MiniDiscord.ClientHandler do
 
   defp liberer_pseudo(pseudo) do
     :ets.delete(:pseudos, pseudo)
+  end
+
+  defp send_msg(socket, msg) do
+    :gen_tcp.send(socket, chiffrer(msg))
+  end
+
+  defp recv_msg(socket, timeout \\ :infinity) do
+    case :gen_tcp.recv(socket, 0, timeout) do
+      {:ok, data} -> {:ok, dechiffrer(data)}
+      error -> error
+    end
+  end
+
+  defp chiffrer(msg) do
+    iv = :crypto.strong_rand_bytes(16)
+    chiffre = :crypto.crypto_one_time(:aes_256_ctr, @cle, iv, msg, true)
+    iv <> chiffre
+  end
+
+  defp dechiffrer(data) do
+    <<iv::binary-size(16), chiffre::binary>> = data
+    :crypto.crypto_one_time(:aes_256_ctr, @cle, iv, chiffre, false)
   end
 end
